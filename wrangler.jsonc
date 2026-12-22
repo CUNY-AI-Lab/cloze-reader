@@ -13,7 +13,7 @@
     "run_worker_first": true
   },
   "services": [
-    {"binding":"GATEWAY","service":"cail-model-api"},
+    {"binding":"GATEWAY","service":"cail-model-api","entrypoint":"GatewayInternal"},
     {
       "binding": "IDENTITY",
       "service": "cail-doorway",
