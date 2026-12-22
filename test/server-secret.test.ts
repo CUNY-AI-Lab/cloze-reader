@@ -36,3 +36,23 @@ test('a model timeout is reported as 504 and unreadable output as 502, never as 
  const empty=await ask({fetch:async()=>Response.json({choices:[{message:{content:'  '}}]})});
  assert.equal(empty.status,502);
 });
+
+test('the fallback key pays only when Workers AI or the gateway is down or refused',async()=>{
+ const seen:string[]=[];
+ const base:any={PUBLIC_ORIGIN:origin,APP_ID:'cloze',CLOZE_MODEL:'@cf/deepseek-ai/deepseek-v4.1-flash-1214',CAIL_FALLBACK_KEY:'fallback-fixture',
+  REQUEST_LIMIT:{limit:async()=>({success:true})},IDENTITY:{identities:async()=>({ok:false,status:401})},
+  GATEWAY:{fetch:async(r:Request)=>{seen.push(r.headers.get('authorization')!);
+   if(r.headers.get('authorization')==='Bearer server-only-fixture')return Response.json({error:{code:'quota_exceeded'}},{status:Number(base.primaryStatus)});
+   return Response.json({choices:[{message:{content:'Rescued hint.'}}]});}}};
+ const ask=(env:any)=>worker.fetch(new Request(origin+'/api/ai/chat',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify({messages:[{role:'user',content:'Help.'}]})}),env);
+ const healthy=await ask({...base,AI:{run:async()=>({response:'Binding hint.'})}});
+ assert.equal((await healthy.json() as any).choices[0].message.content,'Binding hint.');assert.deepEqual(seen,[]);
+ const bindingDown=await ask({...base,AI:{run:async()=>{throw new Error('Workers AI unavailable');}}});
+ assert.equal((await bindingDown.json() as any).choices[0].message.content,'Rescued hint.');assert.deepEqual(seen,['Bearer fallback-fixture']);
+ seen.length=0;base.primaryStatus=503;
+ const keyDown=await ask({...base,CAIL_GATEWAY_KEY:'server-only-fixture',AI:{run:async()=>{throw new Error('unused');}}});
+ assert.equal(keyDown.status,200);assert.deepEqual(seen,['Bearer server-only-fixture','Bearer fallback-fixture']);
+ seen.length=0;base.primaryStatus=429;
+ const spent=await ask({...base,CAIL_GATEWAY_KEY:'server-only-fixture',AI:{run:async()=>{throw new Error('unused');}}});
+ assert.equal(spent.status,429);assert.deepEqual(seen,['Bearer server-only-fixture']);
+});
