@@ -56,3 +56,21 @@ test('the fallback key pays only when Workers AI or the gateway is down or refus
  const spent=await ask({...base,CAIL_GATEWAY_KEY:'server-only-fixture',AI:{run:async()=>{throw new Error('unused');}}});
  assert.equal(spent.status,429);assert.deepEqual(seen,['Bearer server-only-fixture']);
 });
+
+test('a signed-in reader pays from their own allowance; guests and ended sessions use the lab key',async()=>{
+ const seen:string[]=[];let session:any={ok:true,appJwt:'owner-app',gatewayJwt:'user-inference',workspaceJwt:null};let status=200;
+ const env:any={PUBLIC_ORIGIN:origin,APP_ID:'cloze',CLOZE_MODEL:'@cf/deepseek-ai/deepseek-v4.1-flash-1214',CAIL_GATEWAY_KEY:'server-only-fixture',CAIL_FALLBACK_KEY:'fallback-fixture',
+  REQUEST_LIMIT:{limit:async()=>({success:true})},AI:{run:async()=>{throw new Error('must use gateway');}},IDENTITY:{identities:async()=>session},
+  GATEWAY:{fetch:async(r:Request)=>{seen.push(r.headers.get('authorization')!);return status===200?Response.json({choices:[{message:{content:'A hint.'}}]}):Response.json({error:{code:'quota_exceeded',message:'internal detail'}},{status});}}};
+ const ask=(signedIn:boolean)=>worker.fetch(new Request(origin+'/api/ai/chat',{method:'POST',headers:{origin,'content-type':'application/json',...(signedIn?{cookie:'__Host-cloze-session=valid'}:{})},body:JSON.stringify({messages:[{role:'user',content:'Help.'}]})}),env);
+ assert.equal((await ask(true)).status,200);assert.equal((await ask(false)).status,200);
+ assert.deepEqual(seen,['Bearer user-inference','Bearer server-only-fixture']);
+ seen.length=0;status=429;
+ const spent=await ask(true);assert.equal(spent.status,429);assert.equal((await spent.json() as any).error.code,'allowance_spent');
+ const guest=await ask(false);assert.equal((await guest.json() as any).error.code,'guest_budget_spent');
+ assert.deepEqual(seen,['Bearer user-inference','Bearer server-only-fixture']);
+ seen.length=0;status=200;session={ok:false,status:401};
+ assert.equal((await ask(true)).status,200);assert.deepEqual(seen,['Bearer server-only-fixture']);
+ seen.length=0;session={ok:false,status:503};
+ assert.equal((await ask(true)).status,200);assert.deepEqual(seen,['Bearer server-only-fixture'],'a sign-in outage cannot break public play');
+});

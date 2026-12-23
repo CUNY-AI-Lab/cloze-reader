@@ -1,7 +1,8 @@
+import { askGateway, limitResponse, ModelCallError, payForCall, UNUSABLE } from './player-allowance.ts';
 // CUNY session handoff and app-scoped storage. Identity tokens stay in private RPC.
 export type Identity = {ok:true;appJwt:string;gatewayJwt:string;workspaceJwt:string|null};
 export interface SuiteEnv {
-  CAIL_GATEWAY_KEY?:string;
+  CAIL_GATEWAY_KEY?:string; // Worker secret: pays for guests only.
   CAIL_FALLBACK_KEY?:string; // Temporary secret: pays only when the usual route is down or refused.
   GATEWAY?:{fetch(request:Request):Promise<Response>};
   ASSETS:{fetch(request:Request):Promise<Response>};
@@ -86,33 +87,34 @@ export async function suite(request:Request,env:SuiteEnv,app:(request:Request,id
     messages:body.messages,max_tokens:maxTokens,temperature,stream:false,
     chat_template_kwargs:{enable_thinking:false}
    };
-   let result;
+   // Signed-in readers draw on their own CAIL allowance and guests on the lab's key.
+   // The exercise is public, so a session that has ended or cannot be checked plays as a guest.
+   const session=token?await env.IDENTITY.identities(token).catch(()=>null):null;
+   const player=session?.ok?session.gatewayJwt:null;
    // A timeout is reported as 504 and unreadable output as 502, never as 503: the page
    // asks again only on 503, and both of these may already have been paid for.
-   const viaGateway=async(key:string):Promise<{result?:any;failure?:Response;outage?:boolean}>=>{
-    if(!env.GATEWAY)return {failure:json({error:{message:'Generation is not configured.'}},503),outage:true};
-    let upstream:Response;
-    try{upstream=await env.GATEWAY.fetch(new Request(TOOLS+'/v1/chat/completions',{
-     method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+key},
-     body:JSON.stringify({...inputs,model:env.CLOZE_MODEL.split('/').pop()}),
-     signal:AbortSignal.any([request.signal,AbortSignal.timeout(55000)])
-    }));}catch(error){
-     const timedOut=(error as Error)?.name==='TimeoutError';
-     return {failure:json({error:{message:timedOut?'The model took too long to answer.':'Generation is temporarily unavailable. Please retry.'}},timedOut?504:503),outage:!timedOut};
-    }
-    if(!upstream.ok)return {failure:json({error:{message:'Generation is temporarily unavailable. Please retry.'}},upstream.status),outage:[401,403,500,502,503].includes(upstream.status)};
-    try{return {result:await upstream.json()};}catch{return {failure:json({error:{message:'The model returned an unreadable response.'}},502)};}
+   const retry='Generation is temporarily unavailable. Please retry.';
+   const signal=AbortSignal.any([request.signal,AbortSignal.timeout(55000)]);
+   const payload=JSON.stringify({...inputs,model:env.CLOZE_MODEL.split('/').pop()});
+   const viaBinding=async()=>{
+    try{return await env.AI.run(env.CLOZE_MODEL,inputs);}catch{throw new ModelCallError(503,'binding_failed');}
    };
-   let attempt:{result?:any;failure?:Response;outage?:boolean};
-   if(env.CAIL_GATEWAY_KEY)attempt=await viaGateway(env.CAIL_GATEWAY_KEY);
-   else{
-    try{attempt={result:await env.AI.run(env.CLOZE_MODEL,inputs)};}
-    catch(error){if(!env.CAIL_FALLBACK_KEY)throw error;attempt={outage:true};}
+   let result:any;
+   try{
+    result=await payForCall<any>(
+     {player,guest:env.CAIL_GATEWAY_KEY||viaBinding,fallback:env.CAIL_FALLBACK_KEY},
+     async credential=>{
+      if(!env.GATEWAY)throw new ModelCallError(503,'not_configured');
+      const response=await askGateway(env.GATEWAY,credential,payload,signal);
+      try{return await response.json();}catch{throw new ModelCallError(502,UNUSABLE);}
+     },request.signal);
+   }catch(error){
+    const limited=limitResponse(error,player!==null);
+    if(limited)return limited;
+    if(!(error instanceof ModelCallError)||error.code==='binding_failed')throw error;
+    const message=error.code==='timeout'?'The model took too long to answer.':error.code===UNUSABLE?'The model returned an unreadable response.':retry;
+    return json({error:{message}},error.status);
    }
-   // CAIL_FALLBACK_KEY steps in only when the usual route is down or refused.
-   if(attempt.outage&&env.CAIL_FALLBACK_KEY&&!request.signal.aborted)attempt=await viaGateway(env.CAIL_FALLBACK_KEY);
-   if(!attempt.result)return attempt.failure??json({error:{message:'Generation is temporarily unavailable. Please retry.'}},503);
-   result=attempt.result;
    const content=result?.choices?.[0]?.message?.content??result?.response;
    if(typeof content!=='string'||!content.trim())return json({error:{message:'The model returned an empty response.'}},502);
    return json({model:env.CLOZE_MODEL,choices:[{index:0,message:{role:'assistant',content},finish_reason:result?.choices?.[0]?.finish_reason??'stop'}],...(result?.usage?{usage:result.usage}:{})});

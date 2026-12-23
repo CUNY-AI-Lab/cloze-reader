@@ -289,7 +289,8 @@ class OpenRouterService {
       return this._cleanupAIResponse(content);
     } catch (error) {
       console.error('Error generating contextual hint:', error);
-      return 'Unable to generate hint at this time';
+      // A limit says why, and what to do about it (wait, or sign in).
+      return error.status === 429 && error.message ? error.message : 'Unable to generate hint at this time';
     }
   }
 
