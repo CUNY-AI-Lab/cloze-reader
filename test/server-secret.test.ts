@@ -37,7 +37,7 @@ test('a model timeout is reported as 504 and unreadable output as 502, never as 
  assert.equal(empty.status,502);
 });
 
-test('the fallback key pays only when Workers AI or the gateway is down or refused',async()=>{
+test('the fallback key pays when Workers AI or the gateway is down or refused, or the guest budget is spent',async()=>{
  const seen:string[]=[];
  const base:any={PUBLIC_ORIGIN:origin,APP_ID:'cloze',CLOZE_MODEL:'@cf/deepseek-ai/deepseek-v4.1-flash-1214',CAIL_FALLBACK_KEY:'fallback-fixture',
   REQUEST_LIMIT:{limit:async()=>({success:true})},IDENTITY:{identities:async()=>({ok:false,status:401})},
@@ -54,7 +54,7 @@ test('the fallback key pays only when Workers AI or the gateway is down or refus
  assert.equal(keyDown.status,200);assert.deepEqual(seen,['Bearer server-only-fixture','Bearer fallback-fixture']);
  seen.length=0;base.primaryStatus=429;
  const spent=await ask({...base,CAIL_GATEWAY_KEY:'server-only-fixture',AI:{run:async()=>{throw new Error('unused');}}});
- assert.equal(spent.status,429);assert.deepEqual(seen,['Bearer server-only-fixture']);
+ assert.equal(spent.status,200);assert.deepEqual(seen,['Bearer server-only-fixture','Bearer fallback-fixture']);
 });
 
 test('a signed-in reader pays from their own allowance; guests and ended sessions use the lab key',async()=>{
@@ -68,7 +68,7 @@ test('a signed-in reader pays from their own allowance; guests and ended session
  seen.length=0;status=429;
  const spent=await ask(true);assert.equal(spent.status,429);assert.equal((await spent.json() as any).error.code,'allowance_spent');
  const guest=await ask(false);assert.equal((await guest.json() as any).error.code,'guest_budget_spent');
- assert.deepEqual(seen,['Bearer user-inference','Bearer server-only-fixture']);
+ assert.deepEqual(seen,['Bearer user-inference','Bearer server-only-fixture','Bearer fallback-fixture'],'only a guest is paid past a spent budget');
  seen.length=0;status=200;session={ok:false,status:401};
  assert.equal((await ask(true)).status,200);assert.deepEqual(seen,['Bearer server-only-fixture']);
  seen.length=0;session={ok:false,status:503};
